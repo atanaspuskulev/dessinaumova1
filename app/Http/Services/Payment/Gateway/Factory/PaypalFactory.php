@@ -45,7 +45,11 @@ class PaypalFactory extends AbstractPaymentGateway implements PaymentGatewayInte
 
         $authResponse = $response->json();
 
-        return $authResponse['access_token'] ?? '';
+        if (empty($authResponse['access_token'])) {
+            throw new RuntimeException('PayPal authentication returned no access token.');
+        }
+
+        return $authResponse['access_token'];
     }
 
     public function createOrder(array $orderInfo, #[\SensitiveParameter] string|null $accessToken = null)

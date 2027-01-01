@@ -81,6 +81,42 @@ class CheckoutTest extends TestCase
         $this->assertPendingWithoutNotifications();
     }
 
+    public function test_live_auth_failure_stops_before_order_creation(): void
+    {
+        config([
+            'paypal.mode' => 'live',
+            'paypal.live' => array_replace(config('paypal.sandbox'), ['client_id' => 'live-test-id']),
+        ]);
+        Http::fake(['*/token' => Http::response(['error' => 'invalid_client'], 401)]);
+        $this->post(route('front.payment_method_choose'), ['payment_method' => 'paypal']);
+        $this->postJson(route('front.payment.api.order.create'))
+            ->assertStatus(502)->assertJson(['code' => 'PAYPAL_AUTH'])->assertJsonStructure(['request_id']);
+        Http::assertSentCount(1);
+        $this->assertPendingWithoutNotifications();
+    }
+
+    public function test_empty_json_object_reaches_gateway_and_unexpected_failure_returns_safe_json(): void
+    {
+        $this->post(route('front.payment_method_choose'), ['payment_method' => 'paypal']);
+        Http::fake([
+            '*/token' => Http::response(['access_token' => 'token']),
+            '*/orders' => static function () {
+                throw new \Error('Internal details');
+            },
+        ]);
+
+        $this->call('POST', '/cart/payment/paypal/create-order', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+        ], '{}')->assertStatus(500)
+            ->assertHeader('X-Checkout-Stage', 'PAYPAL_CREATE')
+            ->assertHeader('X-Checkout-Request-Id')
+            ->assertJson(['code' => 'PAYPAL_CREATE'])
+            ->assertJsonStructure(['request_id'])
+            ->assertDontSee('Internal details');
+        $this->assertPendingWithoutNotifications();
+    }
+
     public function test_only_completed_capture_sends_mail(): void
     {
         $amount = ['value' => '20.50', 'currency_code' => 'EUR'];
@@ -95,7 +131,7 @@ class CheckoutTest extends TestCase
         $this->post(route('front.payment_method_choose'), ['payment_method' => 'paypal'])->assertRedirect();
         $this->assertPendingWithoutNotifications();
         $create = route('front.payment.api.order.create');
-        $this->postJson($create)->assertStatus(502);
+        $this->postJson($create)->assertStatus(502)->assertJson(['code' => 'PAYPAL_CREATE']);
         $this->postJson($create)->assertOk()->assertJson(['id' => 'PP123']);
         Http::assertSent(fn ($request) => ($request['purchase_units'][0]['amount'] ?? null) == $amount);
         $this->assertPendingWithoutNotifications();

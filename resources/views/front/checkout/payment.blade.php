@@ -3,7 +3,7 @@
 @section('head_js')
     @if($paypalClientId)
         <script src="https://www.paypal.com/sdk/js?client-id={{ urlencode($paypalClientId) }}&amp;currency={{ $paypalCurrency }}&amp;components=buttons"></script>
-        <script defer src="{{ asset('assets/js/payment.js') }}?v=2"></script>
+        <script defer src="{{ asset('assets/js/payment.js') }}?v=3"></script>
     @endif
     <link href="{{ asset('assets/css/front/pp.css') }}" rel="stylesheet" type="text/css">
 @endsection
@@ -34,6 +34,7 @@
                      data-capture="{{ route('front.payment.api.order.update', [], false) }}"
                      data-success="{{ route('front.order_completed', [], false) }}"
                      data-cancel="{{ route('front.payment.order.cancel', [], false) }}"
+                     data-expired="{{ __('cart.checkout_expired') }}"
                      data-error="{{ __('cart.paypal_unavailable') }}"
                      data-unconfirmed="{{ __('cart.paypal_unconfirmed') }}"></div>
                 <div id="paymentResponse" role="alert">
