@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'checkout_expired' => 'Your checkout session expired. Refresh the page and try again.',
     'paypal_unavailable' => 'PayPal is unavailable. Try later or choose another payment method.',
     'paypal_unconfirmed' => 'Payment is unconfirmed. Check PayPal before trying again.',
     'num' => '#',

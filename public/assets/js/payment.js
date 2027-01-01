@@ -22,13 +22,24 @@
                 },
                 body: JSON.stringify(body),
             });
-            const result = await response.json();
-            if (!response.ok) {
+            const result = await response.json().catch(() => null);
+            if (!response.ok || !result) {
+                if (url === config.create && (response.status === 419 || result?.code === 'CHECKOUT_EXPIRED')) {
+                    message.textContent = config.expired;
+                }
+                console.error('PayPal checkout request failed', {
+                    url,
+                    status: response.status,
+                    stage: result?.code || response.headers.get('X-Checkout-Stage'),
+                    requestId: result?.request_id || response.headers.get('X-Checkout-Request-Id'),
+                    contentType: response.headers.get('Content-Type'),
+                    redirected: response.redirected,
+                });
                 throw new Error('Checkout HTTP ' + response.status);
             }
             return result;
         } catch (error) {
-            message.textContent = fallback;
+            if (!message.textContent) message.textContent = fallback;
             throw error;
         } finally {
             overlay.classList.add('d-none');
@@ -42,7 +53,10 @@
     window.paypal.Buttons({
         async createOrder() {
             const result = await post(config.create, {}, config.error);
-            if (!result.id) throw new Error(config.error);
+            if (!result.id) {
+                console.error('PayPal create-order returned no ID');
+                throw new Error(config.error);
+            }
             return result.id;
         },
         async onApprove({ orderID }) {

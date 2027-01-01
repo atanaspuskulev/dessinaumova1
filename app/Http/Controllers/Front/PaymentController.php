@@ -13,7 +13,10 @@ use App\Models\Orders;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class PaymentController extends Controller
 {
@@ -129,13 +132,22 @@ class PaymentController extends Controller
 
     public function createPaypalOrder(): JsonResponse
     {
-        $order = $this->pendingPaypalOrder();
-        if (!$order || !$this->paymentService->getPaypalClientId()) {
-            return response()->json(['message' => __('cart.paypal_unavailable')], 422);
-        }
-
+        $stage = 'ORDER_LOOKUP';
         try {
+            $order = $this->pendingPaypalOrder();
+            if (!$order) {
+                return response()->json(['code' => 'CHECKOUT_EXPIRED'], 422);
+            }
+
+            $stage = 'PAYPAL_CONFIG';
+            if (!$this->paymentService->getPaypalClientId()) {
+                return response()->json(['code' => $stage], 422);
+            }
+
+            $stage = 'PAYPAL_AUTH';
             $gateway = $this->orderService->getPaymentGateway('paypal');
+            $token = $gateway->getAuthToken();
+            $stage = 'PAYPAL_CREATE';
             $paypalOrder = $gateway->createOrder([
                 'purchase_units' => [[
                     'reference_id' => (string) $order->id,
@@ -144,19 +156,37 @@ class PaymentController extends Controller
                         'value' => number_format((float) $order->amount, 2, '.', ''),
                     ],
                 ]],
-            ], $gateway->getAuthToken());
+            ], $token);
 
             if (empty($paypalOrder['id'])) {
                 throw new RuntimeException('PayPal returned no order ID.');
             }
 
+            $stage = 'ORDER_SAVE';
             $order->update(['order_id' => $paypalOrder['id']]);
 
             return response()->json(['id' => $paypalOrder['id']]);
-        } catch (RuntimeException | ConnectionException $e) {
-            report($e);
+        } catch (Throwable $e) {
+            $requestId = (string) Str::uuid();
+            // Keep a credential-free trace in PHP's error log if the Laravel channel is unavailable.
+            error_log(sprintf('Checkout %s %s %s at %s:%d', $requestId, $stage, get_class($e), basename($e->getFile()), $e->getLine()));
+            try {
+                Log::withContext(['checkout_request_id' => $requestId, 'stage' => $stage]);
+                report($e);
+            } catch (Throwable $loggingError) {
+                error_log(sprintf('Checkout %s logging failed: %s', $requestId, get_class($loggingError)));
+            }
 
-            return response()->json(['message' => __('cart.paypal_unavailable')], 502);
+            $gatewayFailure = in_array($stage, ['PAYPAL_AUTH', 'PAYPAL_CREATE'], true)
+                && ($e instanceof RuntimeException || $e instanceof ConnectionException);
+
+            return response()->json([
+                'code' => $stage,
+                'request_id' => $requestId,
+            ], $gatewayFailure ? 502 : 500, [
+                'X-Checkout-Stage' => $stage,
+                'X-Checkout-Request-Id' => $requestId,
+            ]);
         }
     }
 
