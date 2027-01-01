@@ -8,12 +8,12 @@
 <b>Ще намерите и Вашата фактура, приложена към това съобщение.</b>
 
 <x-mail::table>
-    | Артикул       | Цена         | Валута  |
-    | ------------- |:-------------:| --------:|
+    | Артикул       | Количество | Цена         | Валута  |
+    | ------------- |:----------:|:-------------:| --------:|
     @foreach($order->items as $item)
-        | {{ $item->product->title }} | {{ $item->product->price }} | {{ $order->currency }} |
+        | {{ $item->product->title }} | {{ $item->quantity }} | {{ $item->price }} | {{ $order->currency }} |
     @endforeach
-    | Общо цена      | {{ $totalPrice }} | EUR |
+    | Общо цена      | | {{ $totalPrice }} | EUR |
 </x-mail::table>
 <br /><br />
 @if($order->delivery_method)

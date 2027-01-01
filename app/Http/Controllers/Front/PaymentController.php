@@ -9,18 +9,16 @@ use App\Http\Enums\DeliveryMethodEnum;
 use App\Http\Enums\OrderEnum;
 use App\Http\Services\OrderService;
 use App\Http\Services\Payment\PaymentService;
-use App\Http\Services\PriceService;
 use App\Models\Orders;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use JsonException;
+use Illuminate\Http\Client\ConnectionException;
 use RuntimeException;
 
 class PaymentController extends Controller
 {
     public function __construct(
         private readonly PaymentService $paymentService,
-        private readonly PriceService $priceService,
         private readonly OrderService $orderService
     )
     {
@@ -30,7 +28,7 @@ class PaymentController extends Controller
     {
         $order = Orders::with('items')->find((int) session()->get('myOrder'));
 
-        if(empty($order) || $order->items->isEmpty()) {
+        if(empty($order) || $order->status !== OrderEnum::PENDING->value || $order->items->isEmpty()) {
             return redirect()->route('front.index');
         }
 
@@ -71,7 +69,7 @@ class PaymentController extends Controller
     {
         $order = Orders::with('items')->find((int) session()->get('myOrder'));
 
-        if(empty($order) || $order->items->isEmpty() || !session()->has('delivery_method')) {
+        if(empty($order) || $order->status !== OrderEnum::PENDING->value || $order->items->isEmpty() || !session()->has('delivery_method')) {
             return redirect()->route('front.index');
         }
 
@@ -104,97 +102,94 @@ class PaymentController extends Controller
         return view('front.checkout.payment-method', compact('paymentMethod'));
     }
 
-    /**
-     * @throws JsonException
-     */
     public function payment()
     {
-        $order = Orders::with('items.product')->find((int) session()->get('myOrder'));
-
-        if(empty($order) || $order->items->isEmpty() || session('payment_method') !== 'paypal') {
+        $order = $this->pendingPaypalOrder();
+        if (!$order) {
             return redirect()->route('front.payment_method_choose');
         }
 
-        $paypalClientId = $this->paymentService->getPaypalClientId();
-        $paypalCurrency = $this->paymentService->getPaymentConfigKey('paypal', 'currency');
-        $paypalBrandName = $this->paymentService->getPaymentConfigKey('paypal', 'brand_name');
-        $paypalLocale = $this->paymentService->getPaymentConfigKey('paypal', 'locale');
+        return view('front.checkout.payment', [
+            'paypalClientId' => $this->paymentService->getPaypalClientId(),
+            'paypalCurrency' => $order->currency,
+        ]);
+    }
 
-        $purchases = $this->assemblePurchasesFromOrder($order, $paypalCurrency);
+    private function pendingPaypalOrder(): ?Orders
+    {
+        if (session('payment_method') !== 'paypal') {
+            return null;
+        }
 
-        $shippingCost = $this->priceService->calculateShippingPrice($order->items->pluck('product.shipping_cost'));
-
-        $deliveryInformation = $this->assembleDeliveryInformationFromOrder($order);
-
-        $purchaseUnits = $this->paymentService->assemblePurchaseUnitsForPaypal($purchases, $deliveryInformation);
-
-        $order = json_encode($purchaseUnits, JSON_THROW_ON_ERROR);
-
-        return view('front.checkout.payment', compact(
-            'order',
-            'paypalClientId',
-            'paypalCurrency',
-            'paypalBrandName',
-            'paypalLocale',
-            'shippingCost'
-        ));
+        return Orders::where('status', OrderEnum::PENDING->value)
+            ->where('payment_method', 'paypal')
+            ->has('items')
+            ->find((int) session('myOrder'));
     }
 
     public function createPaypalOrder(): JsonResponse
     {
-        $order = Orders::with('items.product')->find((int) session()->get('myOrder'));
-
-        if(empty($order) || $order->items->isEmpty() || session('payment_method') !== 'paypal') {
-            return response()->json(['status' => false, 'message' => 'Invalid order.'], 422);
+        $order = $this->pendingPaypalOrder();
+        if (!$order || !$this->paymentService->getPaypalClientId()) {
+            return response()->json(['message' => __('cart.paypal_unavailable')], 422);
         }
-
-        $paypalCurrency = $this->paymentService->getPaymentConfigKey('paypal', 'currency');
-        $purchases = $this->assemblePurchasesFromOrder($order, $paypalCurrency);
 
         try {
             $gateway = $this->orderService->getPaymentGateway('paypal');
-            $accessToken = $gateway->getAuthToken();
+            $paypalOrder = $gateway->createOrder([
+                'purchase_units' => [[
+                    'reference_id' => (string) $order->id,
+                    'amount' => [
+                        'currency_code' => $order->currency,
+                        'value' => number_format((float) $order->amount, 2, '.', ''),
+                    ],
+                ]],
+            ], $gateway->getAuthToken());
 
-            $paypalOrder = $gateway->createOrder(['purchase_units' => $purchases], $accessToken);
+            if (empty($paypalOrder['id'])) {
+                throw new RuntimeException('PayPal returned no order ID.');
+            }
 
             $order->update(['order_id' => $paypalOrder['id']]);
 
-            return response()->json(['status' => true, 'data' => $paypalOrder]);
-        } catch(RuntimeException $e) {
-            return response()->json(['status' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['id' => $paypalOrder['id']]);
+        } catch (RuntimeException | ConnectionException $e) {
+            report($e);
+
+            return response()->json(['message' => __('cart.paypal_unavailable')], 502);
         }
     }
 
     public function capturePaypalOrder(Request $request): JsonResponse
     {
-        $order = Orders::find((int) session()->get('myOrder'));
-
-        if(empty($order) || session('payment_method') !== 'paypal') {
-            return response()->json(['status' => false, 'message' => 'Invalid order.'], 422);
+        $order = $this->pendingPaypalOrder();
+        if (!$order || $order->order_id !== $request->input('orderId') || !$this->paymentService->getPaypalClientId()) {
+            return response()->json(['message' => __('cart.paypal_unavailable')], 422);
         }
 
         try {
-            $currentOrder = $this->orderService->findOrderByIdAndPaymentId($order->id, (string) $request->get('orderId'));
-
             $gateway = $this->orderService->getPaymentGateway('paypal');
-            $accessToken = $gateway->getAuthToken();
+            $result = $gateway->captureAndPay(['orderId' => $order->order_id], $gateway->getAuthToken());
+        } catch (RuntimeException | ConnectionException $e) {
+            report($e);
 
-            $payResult = $gateway->captureAndPay(['orderId' => $request->get('orderId')], $accessToken);
-
-            if(isset($payResult['status']) && $payResult['status'] === 'COMPLETED') {
-                $completedOrder = $this->orderService->updateOrderPaymentSuccess($currentOrder, $payResult['id']);
-
-                $this->orderService->sendOrderCompletedEmail($completedOrder);
-
-                $this->orderService->cleanupForSession();
-
-                return response()->json($payResult, 200);
-            }
-
-            return response()->json($payResult, 417);
-        } catch(RuntimeException $e) {
-            return response()->json(['status' => false, 'message' => $e->getMessage()], 417);
+            return response()->json(['message' => __('cart.paypal_unavailable')], 502);
         }
+
+        $capture = $result['purchase_units'][0]['payments']['captures'][0] ?? [];
+        if (($result['id'] ?? null) !== $order->order_id
+            || ($result['status'] ?? null) !== 'COMPLETED'
+            || ($capture['status'] ?? null) !== 'COMPLETED'
+            || ($capture['amount']['currency_code'] ?? null) !== $order->currency
+            || ($capture['amount']['value'] ?? null) !== number_format((float) $order->amount, 2, '.', '')) {
+            return response()->json(['message' => __('cart.paypal_unconfirmed')], 422);
+        }
+
+        $completed = $this->orderService->updateOrderPaymentSuccess($order, $order->order_id);
+        $this->orderService->sendOrderCompletedEmail($completed);
+        $this->orderService->cleanupForSession();
+
+        return response()->json(['status' => 'COMPLETED']);
     }
 
     public function cancelPaypal(Request $request)
@@ -212,38 +207,5 @@ class PaymentController extends Controller
         $this->orderService->cleanupForSession();
 
         return view('front.orders.cancel');
-    }
-
-    private function assemblePurchasesFromOrder(Orders $order, string $paypalCurrency): array
-    {
-        $purchases = [];
-
-        foreach($order->items as $item) {
-            $purchases[] = [
-                'reference_id' => (string) $item->product_id,
-                'description' => $item->product->title,
-                'amount' => [
-                    'value' => $this->paymentService->convertBgnToEur((float) $item->price),
-                    'currency_code' => $paypalCurrency,
-                ],
-            ];
-        }
-
-        return $purchases;
-    }
-
-    private function assembleDeliveryInformationFromOrder(Orders $order): array
-    {
-        return [
-            'name' => $order->payer_name,
-            'delivery_address' => $order->payer_address,
-            'country' => $order->payer_country,
-            'zip' => $order->payer_zip,
-            'state' => $order->payer_city,
-            'city' => $order->payer_city,
-            'email' => $order->payer_email,
-            'phone' => $order->payer_phone,
-            'additional_information' => $order->additional_information,
-        ];
     }
 }

@@ -38,7 +38,7 @@ class PaypalFactory extends AbstractPaymentGateway implements PaymentGatewayInte
             throw new RuntimeException(
                 sprintf(
                     'Failed to generate Access Token: %s; %s',
-                    $responseBody['error'], $responseBody['error_description']
+                    $responseBody['error'] ?? $response->status(), $responseBody['error_description'] ?? 'Unknown error'
                 )
             );
         }
@@ -56,7 +56,7 @@ class PaypalFactory extends AbstractPaymentGateway implements PaymentGatewayInte
             $response = Http::withHeaders([
                 'Content-Type' => 'application/json',
                 'Authorization' => 'Bearer ' . $accessToken
-            ])->post($paypalApi . '/orders/', [
+            ])->post($paypalApi . '/orders', [
                 'intent' => 'CAPTURE',
                 'purchase_units' => $orderInfo['purchase_units']
             ]);
@@ -78,8 +78,8 @@ class PaypalFactory extends AbstractPaymentGateway implements PaymentGatewayInte
         try {
             $response = Http::withToken($accessToken)
                 ->withHeaders([
-                    'Content-Type' => 'application/json',
-                ])->post($paypalApi . '/orders/' . $data['orderId'] . '/capture', ['context' => '']);
+                    'Prefer' => 'return=representation',
+                ])->withBody('{}', 'application/json')->post($paypalApi . '/orders/' . $data['orderId'] . '/capture');
 
             if ($response->successful()) {
                 return $response->json();

@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'paypal_unavailable' => 'PayPal is unavailable. Try later or choose another payment method.',
+    'paypal_unconfirmed' => 'Payment is unconfirmed. Check PayPal before trying again.',
     'num' => '#',
     'product' => 'Product',
     'category' => 'Category',

@@ -1,67 +1,61 @@
-$(function() {
-    let csrfToken = $('meta[name="csrf-token"]').attr('content');
-    let acceptPostHeaders = {
-        "Accept": "application/json, text-plain, */*",
-        "Content-Type": "application/json",
-        "X-CSRF-TOKEN": csrfToken,
-    };
+(() => {
+    const container = document.getElementById('paypal-button-container');
+    const config = container.dataset;
+    const message = document.getElementById('paymentResponse');
+    const overlay = document.getElementById('overlay');
 
-    const showLoading = (show) => {
-        if(show) {
-            $('#loading').removeClass('d-none');
-        } else {
-            $('#loading').addClass('d-none');
+    if (!window.paypal?.Buttons) {
+        message.textContent = config.error;
+        return;
+    }
+
+    async function post(url, body, fallback) {
+        message.textContent = '';
+        overlay.classList.remove('d-none');
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                },
+                body: JSON.stringify(body),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error('Checkout HTTP ' + response.status);
+            }
+            return result;
+        } catch (error) {
+            message.textContent = fallback;
+            throw error;
+        } finally {
+            overlay.classList.add('d-none');
         }
     }
 
-    const message = (msg) => {
-        $('#paymentResponse').text(msg);
-        setTimeout(() => {
-            $('#paymentResponse').addClass('d-none').text('');
-        }, 5000);
+    function showError() {
+        if (!message.textContent.trim()) message.textContent = config.error;
     }
 
-    paypal.Buttons({
-        createOrder: function (data) {
-            showLoading(true);
-            return fetch(orderCreateUrl, {
-                method: "POST",
-                headers: acceptPostHeaders,
-                body: JSON.stringify({
-                    paymentMethod: 'paypal',
-                    paymentSource: data.paymentSource,
-                    order: orderInfo,
-                    shipping_cost: shippingCost
-                })
-            }).then((res) => {
-                return res.json();
-            }).then((result) => {
-                showLoading(false);
-                if(result.status == true){
-                    return result.data.id;
-                } else {
-                    message(result.message);
-                    return false;
-                }
-            });
+    window.paypal.Buttons({
+        async createOrder() {
+            const result = await post(config.create, {}, config.error);
+            if (!result.id) throw new Error(config.error);
+            return result.id;
         },
-        onApprove: function (data) {
-            return fetch(orderUpdateUrl, {
-                method: "POST",
-                headers: acceptPostHeaders,
-                body: JSON.stringify({
-                    orderId: data.orderID,
-                    paymentMethod: data.paymentSource
-                })
-            }).then((response) => response.json()).then((orderData) => {
-                window.location.href = paypalSuccessUrl;
-            });
+        async onApprove({ orderID }) {
+            const result = await post(config.capture, { orderId: orderID }, config.unconfirmed);
+            if (result.status !== 'COMPLETED') {
+                message.textContent = config.unconfirmed;
+                throw new Error(config.unconfirmed);
+            }
+            window.location.assign(config.success);
         },
-        onCancel: function(data) {
-            window.location.href = paypalCancelUrl + '?orderID= ' + data.orderID;
+        onCancel({ orderID }) {
+            window.location.assign(config.cancel + '?orderID=' + encodeURIComponent(orderID));
         },
-        onError: function (error) {
-            message(error);
-        },
-    }).render("#paypal-button-container");
-});
+        onError: showError,
+    }).render(container).catch(showError);
+})();

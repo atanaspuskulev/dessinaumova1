@@ -1,23 +1,10 @@
 @extends('layouts.front')
 
 @section('head_js')
-    <script src="https://www.paypal.com/sdk/js?client-id={{ $paypalClientId }}&currency={{ $paypalCurrency }}&components=buttons,card-fields">
-    </script>
-    <script>
-        let paypalBrandName = '{!! $paypalBrandName !!}';
-        let paypalSuccessUrl = '{{ route("front.order_completed") }}';
-        let paypalCancelUrl = '{{ route("front.payment.order.cancel") }}';
-        let orderCreateUrl = '{{ route("front.payment.api.order.create") }}';
-        let orderUpdateUrl = '{{ route("front.payment.api.order.update") }}';
-        let orderInfo = {!! $order !!};
-        let shippingCost = {{ $shippingCost }};
-        let paypalDefaultLocale = '{{ $paypalLocale }}';
-    </script>
-
-    <script src="{{ asset('assets/js/jquery.min.js') }}"></script>
-
-    <script src="{{ asset('assets/js/payment.js') }}"></script>
-
+    @if($paypalClientId)
+        <script src="https://www.paypal.com/sdk/js?client-id={{ urlencode($paypalClientId) }}&amp;currency={{ $paypalCurrency }}&amp;components=buttons"></script>
+        <script defer src="{{ asset('assets/js/payment.js') }}?v=2"></script>
+    @endif
     <link href="{{ asset('assets/css/front/pp.css') }}" rel="stylesheet" type="text/css">
 @endsection
 
@@ -42,8 +29,17 @@
         </div>
         <div class="row justify-content-center mb-3">
             <div class="col-md-4">
-                <div id="paypal-button-container" class="paypal-button-container"></div>
-                <div id="paymentResponse" class="b-none"></div>
+                <div id="paypal-button-container"
+                     data-create="{{ route('front.payment.api.order.create', [], false) }}"
+                     data-capture="{{ route('front.payment.api.order.update', [], false) }}"
+                     data-success="{{ route('front.order_completed', [], false) }}"
+                     data-cancel="{{ route('front.payment.order.cancel', [], false) }}"
+                     data-error="{{ __('cart.paypal_unavailable') }}"
+                     data-unconfirmed="{{ __('cart.paypal_unconfirmed') }}"></div>
+                <div id="paymentResponse" role="alert">
+                    @unless($paypalClientId) {{ __('cart.paypal_unavailable') }} @endunless
+                </div>
+                <a href="{{ route('front.payment_method_choose') }}">{{ __('cart.payment_method_choose') }}</a>
             </div>
         </div>
     </div>

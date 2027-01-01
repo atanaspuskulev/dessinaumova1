@@ -9,6 +9,7 @@ use App\Http\Enums\OrderEnum;
 use App\Http\Services\Payment\Gateway\PaymentGateway;
 use App\Http\Services\Payment\Interface\PaymentGatewayInterface;
 use App\Mail\OrderCompletedToBuyer;
+use App\Mail\OrderCreatedToSeller;
 use App\Models\Orders;
 use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Support\Facades\DB;
@@ -63,8 +64,6 @@ class OrderService implements CleanupContractInterface
         $order->confirmed_at = now()->toDateString();
         $order->save();
 
-        $order->load('items.product', 'items.product.category');
-
         return $order;
     }
 
@@ -84,7 +83,7 @@ class OrderService implements CleanupContractInterface
             'name'          => 'Десислава Наумова',
         ]);
 
-        $order->load('items');
+        $order->loadMissing('items.product');
 
         $customer = new Buyer([
             'name' => $order->payer_name,
@@ -99,10 +98,6 @@ class OrderService implements CleanupContractInterface
         ]);
 
         foreach($order->items as $orderItem) {
-            if(!$orderItem->relationLoaded('product')) {
-                $orderItem->load('product');
-            }
-
             $items[] = InvoiceItem::make($orderItem->product->title)
                 ->quantity((int) $orderItem->quantity)
                 ->pricePerUnit((float)$orderItem->product->price);
@@ -147,7 +142,13 @@ class OrderService implements CleanupContractInterface
      */
     public function sendOrderCompletedEmail(Orders $order): void
     {
-        $order->load('items.product');
+        $order->load('items.product.category');
+
+        try {
+            Mail::to(config('mail.to_admin_email'))->send(new OrderCreatedToSeller($order));
+        } catch (Throwable $e) {
+            report($e);
+        }
 
         try {
             $invoice = $this->makeInvoice($order);
